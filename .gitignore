@@ -1,0 +1,29 @@
+# Build results
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+
+# User-specific files
+*.rsuser
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+.vs/
+.idea/
+
+# Large AI Model Weights & Binaries (>100MB GitHub limit)
+*.bin
+*.gguf
+*.zip
+VoiceTut/bin/
+VoiceTut/models/
+VoiceTut/out_test*/
+VoiceTut/test*.wav
+VoiceTut/test_text.txt
+VoiceTut/ref_text.txt
+VoiceTut/server.log
+VoiceTut/server.err

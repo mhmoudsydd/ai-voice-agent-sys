@@ -1,0 +1,112 @@
+<Window x:Class="Ai_Voice_Agent_Floating.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        Title="AI Live Voice Agent"
+        Width="280"
+        Height="170"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ResizeMode="NoResize"
+        WindowStartupLocation="Manual"
+        Left="100"
+        Top="100"
+        MouseLeftButtonDown="Window_MouseLeftButtonDown">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="106" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Circular Microphone & Live Audio Ring -->
+        <Grid Grid.Row="0" HorizontalAlignment="Center" VerticalAlignment="Center" Width="100" Height="100">
+            <!-- Dynamic Voice Level Pulse Ring -->
+            <Ellipse x:Name="VoicePulseRing"
+                     Width="78"
+                     Height="78"
+                     Fill="#3310B981"
+                     Stroke="#10B981"
+                     StrokeThickness="2"
+                     Opacity="0"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center"
+                     RenderTransformOrigin="0.5,0.5">
+                <Ellipse.RenderTransform>
+                    <ScaleTransform x:Name="PulseScaleTransform" ScaleX="1.0" ScaleY="1.0" />
+                </Ellipse.RenderTransform>
+            </Ellipse>
+
+            <Button x:Name="MicButton"
+                    Width="76"
+                    Height="76"
+                    Cursor="Hand"
+                    ToolTip="اضغط لتشغيل/إيقاف الوضع المباشر (كليك يمين للإغلاق)"
+                    Click="MicButton_Click"
+                    MouseRightButtonUp="MicButton_MouseRightButtonUp"
+                    Background="#2563EB"
+                    BorderBrush="#60A5FA"
+                    BorderThickness="2.5"
+                    Foreground="White">
+                <Button.Effect>
+                    <DropShadowEffect BlurRadius="16"
+                                      ShadowDepth="3"
+                                      Opacity="0.45"
+                                      Color="#000000" />
+                </Button.Effect>
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Ellipse x:Name="ButtonCircle"
+                                     Fill="{TemplateBinding Background}"
+                                     Stroke="{TemplateBinding BorderBrush}"
+                                     StrokeThickness="{TemplateBinding BorderThickness}" />
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ButtonCircle" Property="Opacity" Value="0.9" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="ButtonCircle" Property="Opacity" Value="0.75" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+
+                <!-- Vector Microphone Icon -->
+                <Viewbox Width="32" Height="32">
+                    <Canvas Width="24" Height="24">
+                        <Path x:Name="MicIconPath"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              Data="M12,14A3,3 0 0,0 15,11V5A3,3 0 0,0 12,2A3,3 0 0,0 9,5V11A3,3 0 0,0 12,14M19,11C19,14.53 16.39,17.44 13,17.93V21H11V17.93C7.61,17.44 5,14.53 5,11H7A5,5 0 0,0 12,16A5,5 0 0,0 17,11H19Z" />
+                    </Canvas>
+                </Viewbox>
+            </Button>
+        </Grid>
+
+        <!-- Floating Status Pill -->
+        <Border Grid.Row="1"
+                Background="#D91E293B"
+                CornerRadius="12"
+                Padding="12,6"
+                HorizontalAlignment="Center"
+                MaxWidth="270"
+                BorderBrush="#475569"
+                BorderThickness="1">
+            <TextBlock x:Name="StatusTextBlock"
+                       Text="اضغط لبدء المحادثة المباشرة (Live)"
+                       Foreground="White"
+                       FontSize="12"
+                       FontWeight="SemiBold"
+                       TextAlignment="Center"
+                       TextWrapping="Wrap"
+                       FlowDirection="RightToLeft" />
+        </Border>
+    </Grid>
+</Window>

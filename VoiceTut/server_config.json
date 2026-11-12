@@ -1,0 +1,12 @@
+{
+  "voice_dir": "d:/dot net-projects/Ai Voice Agent Floating/Ai Voice Agent Floating/VoiceTut/voices",
+  "models": [
+    {
+      "id": "voicetut",
+      "family": "omnivoice",
+      "path": "d:/dot net-projects/Ai Voice Agent Floating/Ai Voice Agent Floating/VoiceTut/models/voicetut-tts-q8_0.gguf",
+      "task": "tts"
+    }
+  ]
+}
+

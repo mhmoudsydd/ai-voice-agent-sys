@@ -45,13 +45,23 @@
                     Width="76"
                     Height="76"
                     Cursor="Hand"
-                    ToolTip="اضغط لتشغيل/إيقاف الوضع المباشر (كليك يمين للإغلاق)"
+                    ToolTip="اضغط لتشغيل/إيقاف الوضع المباشر (كليك يمين للإعدادات)"
                     Click="MicButton_Click"
-                    MouseRightButtonUp="MicButton_MouseRightButtonUp"
                     Background="#2563EB"
                     BorderBrush="#60A5FA"
                     BorderThickness="2.5"
                     Foreground="White">
+                <Button.ContextMenu>
+                    <ContextMenu FlowDirection="RightToLeft">
+                        <MenuItem Header="🗄️ تغيير قاعدة البيانات..." Click="ChangeDatabase_Click" />
+                        <MenuItem Header="📝 فتح قاموس وملاحظات الداتا بيز..." Click="OpenDatabaseNotes_Click" />
+                        <MenuItem Header="🔄 إعادة قراءة قاعدة البيانات" Click="ReloadDatabase_Click" />
+                        <MenuItem Header="🧹 محادثة جديدة (نسيان الأسئلة السابقة)" Click="NewConversation_Click" />
+                        <MenuItem Header="👎 آخر إجابة غلط (متتعلمهاش)" Click="WrongAnswer_Click" />
+                        <Separator />
+                        <MenuItem Header="❌ خروج" Click="Exit_Click" />
+                    </ContextMenu>
+                </Button.ContextMenu>
                 <Button.Effect>
                     <DropShadowEffect BlurRadius="16"
                                       ShadowDepth="3"

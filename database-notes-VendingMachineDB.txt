@@ -1,0 +1,26 @@
+# ==============================================================================
+# قاموس وأكواد قاعدة البيانات: VendingMachineDB
+# ==============================================================================
+# الملف ده بيتولد تلقائياً أول ما البرنامج يتوصل بأي داتا بيز جديدة (Connection String).
+# فايدته: بيعرّف المساعد الصوتي معنى كل رقم جوه أعمدة الـ Status و Type و Method و Priority
+# عشان يفهم رقم 1 أو 2 أو 4 معناه إيه في كل جدول، وتقدر تعدل أي معنى بعد علامة (=) وتحفظ الملف!
+# ==============================================================================
+
+# === 🔢 أكواد الحالات والأنواع الرقمية المكتشفة في الجداول (عدّل المعنى لو مختلف عندك) ===
+[Sales].[Sales].[Status]: 1 = عملية ناجحة / مدفوعة / تمت | 2 = عملية فاشلة / فشلت
+[Purchasing].[PurchaseOrders].[Status]: 1 = جديد / قيد الانتظار (لم يستلم) | 3 = مستلم جزئياً | 4 = مستلم بالكامل / مكتمل
+[Machines].[Machines].[Status]: 1 = شغالة / نشطة | 2 = متوقفة / صيانة
+[Inventory].[StockCounts].[LocationType]: 1 = مخزن / مستودع | 3 = ماكينة
+[Inventory].[StockTransfers].[Status]: 1 = قيد التحويل | 2 = مكتمل / تم التحويل
+[Operations].[RefillTrips].[Status]: 1 = قيد التنفيذ | 4 = مكتملة / تمت
+[Operations].[RefillTasks].[Status]: 1 = جديدة | 4 = مكتملة / تمت | 5 = ملغية / مغلقة
+[Operations].[RefillTasks].[Priority]: 1 = عالية / عاجل | 2 = متوسطة / عادية | 3 = منخفضة
+[Operations].[RefillTaskItems].[Status]: 2 = قيد التعبئة | 3 = جزئي | 4 = مكتمل
+[Operations].[RefillTaskIngredientItems].[Status]: 2 = قيد التعبئة | 4 = مكتمل
+
+# === 📌 ملاحظات العلاقات والجداول ===
+مكان الماكينة الحالي أو أماكن الماكينات = [Machines].[Machines].[CurrentLocationId] مربوط بـ [MasterData].[Locations].[Id] (اسم الماكينة m.[Name] ومكانها l.[Name]). لا تستخدم MachineLocationHistory.
+مستودع الماكينة = جدول [Machines].[MachineWarehouseAssignments] مربوط بـ [MasterData].[Warehouses].
+منتجات الماكينة = المنتجات اللي في أدراجها: [Machines].[TrayProductAssignments] مربوط بـ [Machines].[MachineTrays] و [MasterData].[Products]
+المبيعات = جدول [Sales].[Sales] والمبلغ في عمود [TotalAmount]
+الماكينة الشغالة = [Machines].[Machines] اللي [IsActive] = 1

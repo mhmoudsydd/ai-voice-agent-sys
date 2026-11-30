@@ -1,0 +1,24 @@
+{
+    "dotrush.roslyn.projectOrSolutionFiles": [
+        "d:\\dot net-projects\\Ai Voice Agent Floating\\Ai Voice Agent Floating\\Ai Voice Agent Floating.csproj"
+    ],
+    "python.defaultInterpreterPath": "${workspaceFolder}\\LlmTraining\\.venv\\Scripts\\python.exe",
+    "terminal.integrated.fontFamily": "Cascadia Mono",
+    "terminal.integrated.fontSize": 14,
+    "terminal.integrated.env.windows": {
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "DOTNET_SYSTEM_GLOBALIZATION_USENLS": "0"
+    },
+    "terminal.integrated.defaultProfile.windows": "PowerShell (UTF-8)",
+    "terminal.integrated.profiles.windows": {
+        "PowerShell (UTF-8)": {
+            "source": "PowerShell",
+            "args": [
+                "-NoExit",
+                "-Command",
+                "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false); chcp 65001 | Out-Null"
+            ]
+        }
+    }
+}

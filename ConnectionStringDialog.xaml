@@ -1,0 +1,54 @@
+<Window x:Class="Ai_Voice_Agent_Floating.ConnectionStringDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ربط المساعد الصوتي بقاعدة البيانات"
+        Width="560"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Topmost="True"
+        FlowDirection="RightToLeft"
+        FontSize="13">
+    <StackPanel Margin="16">
+        <TextBlock Text="اكتب الـ Connection String بتاع قاعدة بيانات SQL Server اللي عايز المساعد يقرا منها ويجاوبك عنها:"
+                   TextWrapping="Wrap"
+                   FontWeight="SemiBold" />
+
+        <TextBox x:Name="ConnectionStringTextBox"
+                 Margin="0,8,0,0"
+                 Height="70"
+                 FlowDirection="LeftToRight"
+                 FontFamily="Consolas"
+                 TextWrapping="Wrap"
+                 VerticalScrollBarVisibility="Auto" />
+
+        <TextBlock Margin="0,6,0,0"
+                   Foreground="Gray"
+                   FontSize="11"
+                   FlowDirection="LeftToRight"
+                   TextWrapping="Wrap"
+                   Text="Example: Server=(localdb)\MSSQLLocalDB;Database=MyDb;Trusted_Connection=True;TrustServerCertificate=True;" />
+
+        <TextBlock Margin="0,6,0,0"
+                   Foreground="Gray"
+                   FontSize="11"
+                   TextWrapping="Wrap"
+                   Text="💡 يُفضل استخدام يوزر صلاحياته قراءة فقط (db_datareader). المساعد بينفذ استعلامات SELECT بس." />
+
+        <TextBlock x:Name="ResultTextBlock"
+                   Margin="0,8,0,0"
+                   TextWrapping="Wrap" />
+
+        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+            <Button x:Name="ConnectButton"
+                    Content="اختبار الاتصال وحفظ"
+                    Padding="14,4"
+                    IsDefault="True"
+                    Click="ConnectButton_Click" />
+            <Button Content="إلغاء"
+                    Padding="14,4"
+                    Margin="8,0,0,0"
+                    IsCancel="True" />
+        </StackPanel>
+    </StackPanel>
+</Window>

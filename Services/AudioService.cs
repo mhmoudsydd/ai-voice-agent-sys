@@ -54,14 +54,53 @@ public class AudioService : IDisposable
 
     public event Action<double>? AudioLevelChanged;
     public event Action? SpeechStarted;
-    public event Func<string, Task>? UtteranceCaptured;
+    /// <summary>(wav file path, true when the user spoke while the agent's own voice was playing)</summary>
+    public event Func<string, bool, Task>? UtteranceCaptured;
 
     public bool IsLiveMode => _isLiveMode;
     public bool IsUserSpeaking => _isUserSpeaking;
 
-    public AudioService(string whisperModelPath = "ggml-large-v3-turbo-q5_0.bin")
+    /// <summary>
+    /// true: the microphone stays on while the agent speaks, so a new question can be asked and queued.
+    /// false: old behaviour, the microphone is muted while the agent thinks / speaks (for very loud speakers).
+    /// </summary>
+    public bool ListenWhileSpeaking { get; set; } = true;
+
+    // While the agent's own voice comes out of the speakers, a much louder sound is needed to start a recording
+    private const double EchoGuardStartMultiplier = 2.5;
+    private volatile bool _isAgentSpeaking;
+    private bool _utteranceOverlappedAgent;
+    private readonly SemaphoreSlim _transcribeLock = new(1, 1); // Whisper's processor is not thread-safe
+
+    private readonly int _gpuDevice;
+    private string _whisperPrompt = BaseWhisperPrompt;
+
+    // Generic Egyptian question phrasing; database concepts are appended dynamically via SetVocabularyHint.
+    private const string BaseWhisperPrompt =
+        "لهجة مصرية عامية: عايز أعرف عندنا كام؟ ممكن تقولي اسمهم إيه؟ إيه هي أسمائهم؟ طب وفي ده كام؟ وكام واحد منهم؟";
+
+    public AudioService(string whisperModelPath = "ggml-large-v3-turbo-q5_0.bin", int gpuDevice = 1)
     {
         _whisperModelPath = ResolveModelPath(whisperModelPath);
+        _gpuDevice = gpuDevice;
+    }
+
+    /// <summary>
+    /// Biases Whisper towards the connected database's own vocabulary (table concepts + entity names),
+    /// so names like branches/warehouses/products are transcribed correctly. Must be called before the model loads.
+    /// </summary>
+    public void SetVocabularyHint(IEnumerable<string> terms)
+    {
+        var hint = string.Join("، ", terms.Where(t => !string.IsNullOrWhiteSpace(t)));
+        var prompt = string.IsNullOrWhiteSpace(hint) ? BaseWhisperPrompt : $"{BaseWhisperPrompt} {hint}";
+
+        // Whisper's prompt window is ~224 tokens; keep it short
+        _whisperPrompt = prompt.Length > 350 ? prompt[..350] : prompt;
+
+        if (_whisperProcessor != null)
+        {
+            Console.WriteLine("[Whisper] الموديل محمل بالفعل — مفردات قاعدة البيانات الجديدة هتتطبق بعد إعادة تشغيل البرنامج.");
+        }
     }
 
     private static string ResolveModelPath(string modelFileName)
@@ -115,7 +154,7 @@ public class AudioService : IDisposable
             if (!File.Exists(_whisperModelPath))
                 throw new FileNotFoundException($"Whisper model file '{_whisperModelPath}' was not found.", _whisperModelPath);
 
-            Console.WriteLine($"[Whisper] Loading model: {Path.GetFileName(_whisperModelPath)} on NVIDIA GPU (Device 1)...");
+            Console.WriteLine($"[Whisper] Loading model: {Path.GetFileName(_whisperModelPath)} on GPU (Device {_gpuDevice})...");
             Whisper.net.LibraryLoader.RuntimeOptions.RuntimeLibraryOrder =
             [
                 Whisper.net.LibraryLoader.RuntimeLibrary.Vulkan,
@@ -126,16 +165,18 @@ public class AudioService : IDisposable
             {
                 UseGpu = true,
                 UseFlashAttention = true,
-                GpuDevice = 1 // Select GPU 1 (NVIDIA GeForce GTX 1650 Ti)
+                GpuDevice = _gpuDevice // configurable via agentsettings.json "GpuDevice"
             });
-            Console.WriteLine($"[Whisper] Active Runtime: {Whisper.net.LibraryLoader.RuntimeOptions.LoadedLibrary} (GPU Device 1 - NVIDIA)");
+            Console.WriteLine($"[Whisper] Active Runtime: {Whisper.net.LibraryLoader.RuntimeOptions.LoadedLibrary} (GPU Device {_gpuDevice})");
+            Console.WriteLine($"[Whisper] Prompt: {_whisperPrompt}");
 
             _whisperProcessor = _whisperFactory.CreateBuilder()
                 .WithLanguage("ar")
-                .WithSingleSegment()
+                .WithPrompt(_whisperPrompt)
                 .WithNoContext()
                 .WithTemperature(0f)
                 .WithTemperatureInc(0f)
+                .WithBeamSearchSamplingStrategy(beam => beam.WithBeamSize(3))
                 .WithThreads(4)
                 .Build();
 
@@ -152,6 +193,21 @@ public class AudioService : IDisposable
     {
         lock (_vadLock)
         {
+            if (ListenWhileSpeaking)
+            {
+                // Keep listening: the user may ask the next question while the agent talks.
+                // Only the speech-start threshold is raised (echo guard), see OnLiveDataAvailable.
+                _isAgentSpeaking = isBusyOrSpeaking;
+                if (isBusyOrSpeaking && _isUserSpeaking)
+                    _utteranceOverlappedAgent = true;
+                if (!isBusyOrSpeaking && !_isUserSpeaking)
+                {
+                    _preRollBuffer.Clear();
+                    _ignoreMicUntilUtc = DateTime.UtcNow.AddMilliseconds(300); // speaker echo tail
+                }
+                return;
+            }
+
             _isPausedForAgentOutput = isBusyOrSpeaking;
             if (isBusyOrSpeaking)
             {
@@ -270,6 +326,12 @@ public class AudioService : IDisposable
 
             double startThreshold = Math.Max(MinSpeechStartThreshold, _ambientNoiseRms * 2.5);
             double continueThreshold = Math.Max(MinSpeechContinueThreshold, _ambientNoiseRms * 1.8);
+            if (_isAgentSpeaking)
+            {
+                startThreshold *= EchoGuardStartMultiplier;
+                if (_isUserSpeaking)
+                    _utteranceOverlappedAgent = true;
+            }
 
             if (!_isUserSpeaking)
             {
@@ -284,6 +346,7 @@ public class AudioService : IDisposable
                 if (rms >= startThreshold)
                 {
                     _isUserSpeaking = true;
+                    _utteranceOverlappedAgent = _isAgentSpeaking;
                     _speechStartTime = now;
                     _lastVoiceActivityTime = now;
 
@@ -332,12 +395,17 @@ public class AudioService : IDisposable
         _utterancePcmStream?.Dispose();
         _utterancePcmStream = null;
         _isUserSpeaking = false;
+        bool overlappedAgent = _utteranceOverlappedAgent || _isAgentSpeaking;
+        _utteranceOverlappedAgent = false;
 
         // Require at least 0.65s total speech window (or > 10KB PCM) so short clicks/coughs are ignored
         if (speechDuration >= MinSpeechDuration && rawPcmBytes is { Length: > 12000 })
         {
-            _isPausedForAgentOutput = true;
-            Console.WriteLine($"✅ [VAD] انتهى الكلام ({speechDuration.TotalSeconds:F1} ثانية) — جاري المعالجة الفورية...");
+            if (!ListenWhileSpeaking)
+                _isPausedForAgentOutput = true;
+            Console.WriteLine(overlappedAgent
+                ? $"✅ [VAD] سمعتك وأنا بتكلم ({speechDuration.TotalSeconds:F1} ثانية) — هشوف ده سؤال جديد ولا صدى صوتي..."
+                : $"✅ [VAD] انتهى الكلام ({speechDuration.TotalSeconds:F1} ثانية) — جاري المعالجة الفورية...");
             var completedFilePath = Path.Combine(
                 Path.GetTempPath(),
                 $"live_utterance_{Guid.NewGuid():N}.wav");
@@ -350,13 +418,13 @@ public class AudioService : IDisposable
                 {
                     if (UtteranceCaptured != null)
                     {
-                        await UtteranceCaptured.Invoke(completedFilePath);
+                        await UtteranceCaptured.Invoke(completedFilePath, overlappedAgent);
                     }
                 }
                 finally
                 {
                     try { File.Delete(completedFilePath); } catch { }
-                    if (_isLiveMode)
+                    if (_isLiveMode && !ListenWhileSpeaking)
                     {
                         SetAgentBusyOrSpeakingState(false);
                         Console.WriteLine("🟢 [Live Mode] جاهز لسماع سؤالك التالي...");
@@ -486,6 +554,8 @@ public class AudioService : IDisposable
         if (!File.Exists(audioFilePath))
             throw new FileNotFoundException("Recorded audio file was not found.", audioFilePath);
 
+        // A queued question can arrive while the previous one is still being transcribed
+        await _transcribeLock.WaitAsync();
         try
         {
             var processor = GetOrCreateProcessor();
@@ -507,6 +577,24 @@ public class AudioService : IDisposable
         {
             throw new InvalidOperationException($"Failed to transcribe audio with Whisper: {ex.Message}", ex);
         }
+        finally
+        {
+            _transcribeLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Detects Whisper's classic failure mode: the same word/phrase repeated over and over.
+    /// </summary>
+    private static bool IsRepetitionHallucination(string text)
+    {
+        // Same phrase (1-40 chars) repeated 3+ times in a row, separated by commas/spaces
+        if (Regex.IsMatch(text, @"(\S.{0,39}?)(?:[\s،,.]+\1){2,}"))
+            return true;
+
+        // Very few distinct words compared to the total (e.g. 30 words but only 2 distinct)
+        var words = text.Split([' ', '،', ',', '.', '؟', '?'], StringSplitOptions.RemoveEmptyEntries);
+        return words.Length >= 8 && words.Distinct().Count() * 3 < words.Length;
     }
 
     private static string CleanTranscript(string rawText)
@@ -515,10 +603,30 @@ public class AudioService : IDisposable
             return string.Empty;
 
         var cleaned = rawText.Trim();
+
+        // Whisper repetition loop on noise/silence (e.g. "كريم حسن، كريم حسن، كريم حسن، ...") — not real speech, ignore it
+        if (IsRepetitionHallucination(cleaned))
+        {
+            Console.WriteLine("[Whisper] تم تجاهل كلام متكرر غير حقيقي (هلوسة من الدوشة).");
+            return string.Empty;
+        }
+
         foreach (var phrase in WhisperHallucinationPhrases)
         {
             cleaned = cleaned.Replace(phrase, "", StringComparison.OrdinalIgnoreCase);
         }
+
+        // Normalize common Whisper MSA-to-Egyptian phonetic misinterpretations:
+        // When an Egyptian speaker says "مكنة" (makana), "بمستودع", or "تقولي اسمهم إيه", MSA Whisper often writes "مكانة", "بالمستعودة على", or "تقول لسمو مي".
+        cleaned = Regex.Replace(cleaned, @"\b(ال)?مكان[ةه]\b", "${1}ماكينة", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\b(ال)?مكن[ةه]\b", "${1}ماكينة", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\b(ال)?مباعات\b", "${1}مبيعات", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\b[إأآا]جمال(?:ي)?\b", "إجمالي", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\b(?:ب)?(?:ال)?مستعود[ةه](?:\s+على)?\b", "بمستودع", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"تقول(?:ي|\s+لي)?\s+ل?سمو(?:\s*م[ييه]|\s*هم)?", "تقولي اسمهم إيه", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\bلسمو\s*م[ييه]\b", "اسمهم إيه", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\bسأخبرك\b", "عايز أعرف", RegexOptions.IgnoreCase);
+        cleaned = Regex.Replace(cleaned, @"\bفي التابيز(?:\s+عني)?\b", "في الداتا بيز", RegexOptions.IgnoreCase);
 
         // Collapse multiple spaces
         cleaned = Regex.Replace(cleaned, @"\s+", " ").Trim();

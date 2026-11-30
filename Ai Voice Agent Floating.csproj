@@ -12,6 +12,7 @@
   <ItemGroup>
     <PackageReference Include="Dapper" Version="2.1.89" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="7.1.1" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.32.0" />
     <PackageReference Include="NAudio" Version="3.3.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="System.Speech" Version="9.0.0" />
@@ -22,6 +23,29 @@
     <None Update="ggml-base.bin">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="agentsettings.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="database-notes.txt">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Update="voices\**">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <!-- Voice-training tools and the generated dataset are a separate project, not part of the app -->
+  <ItemGroup>
+    <Compile Remove="VoiceTraining\**" />
+    <None Remove="VoiceTraining\**" />
+    <Content Remove="VoiceTraining\**" />
+    <EmbeddedResource Remove="VoiceTraining\**" />
+    <Page Remove="VoiceTraining\**" />
+    <Compile Remove="LlmTraining\**" />
+    <None Remove="LlmTraining\**" />
+    <Content Remove="LlmTraining\**" />
+    <EmbeddedResource Remove="LlmTraining\**" />
+    <Page Remove="LlmTraining\**" />
   </ItemGroup>
 
 

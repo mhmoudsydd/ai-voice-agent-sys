@@ -27,13 +27,18 @@ public class TextToSpeechService : IDisposable
     private readonly object _speechLock = new();
     private volatile bool _isSpeaking;
 
-    // 1. Primary Local Egyptian Podcast Voice Model: VoiceTut-TTS-GGUF ("Rana" - صوت رنا المصري الحقيقي)
+    // 1. Primary Local Egyptian Podcast Voice Model: VoiceTut-TTS-GGUF (default "Rana" - صوت رنا المصري الحقيقي)
     // Available studio voices in VoiceTut/voices: "Rana", "Mariam", "Yasmin", "Sarah", "Hanan", "Hadeer", "Yara"
-    private const string VoiceTutSpeakerName = "Rana";
+    private readonly string _voiceName;
+    private readonly string? _configuredVoiceTutDirectory;
+    private readonly int _gpuDevice;
     private const string VoiceTutServerUrl = "http://127.0.0.1:8088";
 
-    // 2. Secondary Cloud Egyptian Voice Fallback ("سلمى المصرية")
+    // 2. Primary / Secondary Cloud Egyptian Voice: Microsoft Edge Neural ("سلمى المصرية" / "شاكر المصري")
+    // Runs on Microsoft cloud — 0% GPU load, 0% CPU load, studio Egyptian dialect pronunciation
     private const string EgyptianNeuralVoiceName = "ar-EG-SalmaNeural";
+    private readonly string _neuralVoiceName;
+    private readonly string _ttsEngine;
     private const string TrustedClientToken = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
     private const string ChromiumFullVersion = "143.0.3650.75";
     private const string ChromiumMajorVersion = "143";
@@ -41,8 +46,70 @@ public class TextToSpeechService : IDisposable
 
     public bool IsSpeaking => _isSpeaking || _synthesizer.State == SynthesizerState.Speaking;
 
-    public TextToSpeechService()
+    /// <summary>What the agent is saying / said last (written + spoken-number forms) — used to recognise its own echo.</summary>
+    public string LastSpokenText { get; private set; } = string.Empty;
+    public DateTime LastSpokenAtUtc { get; private set; }
+
+    // 0. Preferred: small offline Egyptian Piper voice (ONNX on CPU) — works on any device, no GPU, no internet
+    private readonly string? _piperVoicePath;
+    private PiperVoice? _piperVoice;
+    private Task<bool>? _piperWarmupTask;
+    private readonly List<(string Text, byte[] WavBytes)> _cachedThinkingFillers = [];
+    private int _thinkingFillerIndex = -1;
+
+    private static readonly string[] ThinkingFillerPhrases =
+    [
+        "ثواني هشوف عندي في السيستم وأرجعلك.",
+        "ثواني هدورلك في السيستم.",
+        "لحظة واحدة أبصلك في البيانات."
+    ];
+
+    public TextToSpeechService(
+        string? voiceTutDirectory = null,
+        string voiceName = "Rana",
+        int gpuDevice = 1,
+        string? piperVoicePath = null,
+        string ttsEngine = "Local",
+        string neuralVoice = "ar-EG-SalmaNeural")
     {
+        _ttsEngine = string.IsNullOrWhiteSpace(ttsEngine) ? "Local" : ttsEngine.Trim();
+        _neuralVoiceName = string.IsNullOrWhiteSpace(neuralVoice) ? EgyptianNeuralVoiceName : neuralVoice.Trim();
+
+        if (!string.IsNullOrWhiteSpace(piperVoicePath))
+        {
+            var fullPath = Path.IsPathRooted(piperVoicePath) ? piperVoicePath : Path.Combine(AppContext.BaseDirectory, piperVoicePath);
+            if (!File.Exists(fullPath))
+            {
+                // Also check project root (3 levels up from bin/Debug/net10.0-windows) during development
+                var devCandidate = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", piperVoicePath));
+                if (File.Exists(devCandidate))
+                    fullPath = devCandidate;
+            }
+
+            if (File.Exists(fullPath))
+            {
+                bool forcePiper = string.Equals(_ttsEngine, "Piper", StringComparison.OrdinalIgnoreCase);
+                string? phonemizerVer = ReadPiperPhonemizerVersion(fullPath + ".json");
+                if (!forcePiper && string.Equals(phonemizerVer, EgyptianPhonemizer.LegacyVersion, StringComparison.Ordinal))
+                {
+                    Console.WriteLine("[Piper Voice] الموديل الحالي في voices/ هو النسخة القديمة (tashkeel-v1) — هيشتغل VoiceTut المحلي مؤقتاً لحد ما تفك ضغط الموديل الجديد المتدرب (tashkeel-v2) في مجلد voices/.");
+                    _piperVoicePath = null;
+                }
+                else
+                {
+                    _piperVoicePath = fullPath;
+                }
+            }
+            else
+            {
+                Console.WriteLine($"[Piper Voice] ملف الصوت '{piperVoicePath}' مش موجود — هيتم استخدام الأصوات المحلية البديلة.");
+            }
+        }
+
+        _configuredVoiceTutDirectory = string.IsNullOrWhiteSpace(voiceTutDirectory) ? null : voiceTutDirectory;
+        _voiceName = string.IsNullOrWhiteSpace(voiceName) ? "Rana" : voiceName.Trim();
+        _gpuDevice = gpuDevice;
+
         _httpClient = new HttpClient
         {
             BaseAddress = new Uri(VoiceTutServerUrl),
@@ -60,15 +127,166 @@ public class TextToSpeechService : IDisposable
         _synthesizer.SpeakCompleted += OnSpeakCompleted;
     }
 
+    private static string? ReadPiperPhonemizerVersion(string configPath)
+    {
+        try
+        {
+            if (!File.Exists(configPath)) return null;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(configPath));
+            return doc.RootElement.TryGetProperty("egyptian_phonemizer", out var p) ? p.GetString() : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <summary>
-    /// Starts and warms up the local VoiceTut-TTS-GGUF server (audiocpp_server on NVIDIA GPU) in background.
+    /// Warms up the active local TTS engine in background:
+    ///   - Studio Egyptian Piper ONNX on CPU (~50 ms, 0% GPU) when installed.
+    ///   - Otherwise Local VoiceTut GGUF server (offline Egyptian voice).
     /// </summary>
     public Task<bool> WarmUpAsync()
     {
         lock (_speechLock)
         {
+            if (string.Equals(_ttsEngine, "EdgeNeural", StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(true);
+            }
+
+            if (_piperVoicePath != null && !string.Equals(_ttsEngine, "VoiceTut", StringComparison.OrdinalIgnoreCase))
+            {
+                _piperWarmupTask ??= Task.Run(LoadAndWarmUpPiper);
+                return _piperWarmupTask;
+            }
+
             _voiceTutWarmupTask ??= StartAndWarmUpVoiceTutServerAsync();
             return _voiceTutWarmupTask;
+        }
+    }
+
+    private bool LoadAndWarmUpPiper()
+    {
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            _piperVoice = new PiperVoice(_piperVoicePath!);
+            _cachedThinkingFillers.Clear();
+            foreach (var phrase in ThinkingFillerPhrases)
+            {
+                var wav = _piperVoice.SynthesizeWav(phrase);
+                if (wav.Length > 1024)
+                    _cachedThinkingFillers.Add((phrase, wav));
+            }
+            Console.WriteLine($"[Piper Voice] ✅ الصوت المصري جاهز على المعالج ({Path.GetFileName(_piperVoicePath)}, {sw.ElapsedMilliseconds} ms).");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Piper Voice] تعذر تحميل الصوت ({ex.Message}) — هيتم استخدام الأصوات البديلة.");
+            _piperVoice = null;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Speaks a short pre-cached Egyptian thinking phrase ("ثواني هشوف عندي في السيستم وأرجعلك") immediately (0 ms synthesis)
+    /// while Ollama is translating/analyzing a database query in parallel.
+    /// </summary>
+    public async Task SpeakThinkingFillerAsync(CancellationToken cancellationToken = default)
+    {
+        if (_piperVoicePath != null && await WarmUpAsync() && _cachedThinkingFillers.Count > 0)
+        {
+            var (phrase, wavBytes) = _cachedThinkingFillers[Interlocked.Increment(ref _thinkingFillerIndex) % _cachedThinkingFillers.Count];
+            LastSpokenText = $"{LastSpokenText} {phrase}".Trim();
+            LastSpokenAtUtc = DateTime.UtcNow;
+
+            CancellationTokenSource linkedCts;
+            lock (_speechLock)
+            {
+                _neuralTtsCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                linkedCts = _neuralTtsCts;
+                _isSpeaking = true;
+            }
+
+            try
+            {
+                await PlayWavAsync(wavBytes, linkedCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                _isSpeaking = false;
+            }
+            return;
+        }
+
+        var fallbackPhrase = ThinkingFillerPhrases[Interlocked.Increment(ref _thinkingFillerIndex) % ThinkingFillerPhrases.Length];
+        await SpeakAsync(fallbackPhrase, cancellationToken);
+    }
+
+    private async Task<bool> TrySpeakWithPiperAsync(string plainEgyptianText, CancellationToken cancellationToken)
+    {
+        if (_piperVoicePath == null || !await WarmUpAsync() || _piperVoice == null)
+            return false;
+
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            var wavBytes = await Task.Run(() => _piperVoice.SynthesizeWav(plainEgyptianText), cancellationToken);
+            if (wavBytes.Length < 1024)
+                return false;
+
+            var audioSeconds = (wavBytes.Length - 44) / (2.0 * _piperVoice.SampleRate);
+            Console.WriteLine($"[5. Piper Voice] 🔊 بيتكلم بالصوت المصري (على المعالج: {sw.ElapsedMilliseconds} ms لـ {audioSeconds:F1} ثانية كلام)");
+            await PlayWavAsync(wavBytes, cancellationToken);
+            return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Piper Voice Fallback] {ex.Message} — جاري استخدام الصوت البديل.");
+            return false;
+        }
+    }
+
+    /// <summary>Plays WAV bytes; stops immediately when the user barges in.</summary>
+    private async Task PlayWavAsync(byte[] wavBytes, CancellationToken cancellationToken)
+    {
+        await using var wavStream = new MemoryStream(wavBytes);
+        await using var wavReader = new WaveFileReader(wavStream);
+        using var waveOut = new WaveOut();
+
+        var playbackTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        waveOut.PlaybackStopped += (_, _) => playbackTcs.TrySetResult(true);
+
+        lock (_speechLock)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return;
+            _neuralWaveOut = waveOut;
+        }
+
+        await using var reg = cancellationToken.Register(() =>
+        {
+            try { waveOut.Stop(); } catch { }
+            playbackTcs.TrySetResult(false);
+        });
+
+        waveOut.Init(wavReader);
+        waveOut.Play();
+        await playbackTcs.Task;
+
+        lock (_speechLock)
+        {
+            if (ReferenceEquals(_neuralWaveOut, waveOut))
+                _neuralWaveOut = null;
         }
     }
 
@@ -78,14 +296,22 @@ public class TextToSpeechService : IDisposable
         {
             var voiceTutRoot = ResolveVoiceTutDirectory();
             if (voiceTutRoot == null)
+            {
+                Console.WriteLine("[VoiceTut-TTS] مجلد VoiceTut مش موجود — هيتم استخدام الصوت البديل.");
                 return false;
+            }
 
             var serverExe = Path.Combine(voiceTutRoot, "bin", "audiocpp_server.exe");
-            var configPath = Path.Combine(voiceTutRoot, "server_config.json");
             var modelPath = Path.Combine(voiceTutRoot, "models", "voicetut-tts-q8_0.gguf");
 
-            if (!File.Exists(serverExe) || !File.Exists(configPath) || !File.Exists(modelPath))
+            if (!File.Exists(serverExe) || !File.Exists(modelPath))
+            {
+                Console.WriteLine("[VoiceTut-TTS] ملفات السيرفر أو الموديل ناقصة — هيتم استخدام الصوت البديل.");
                 return false;
+            }
+
+            // Generate the server config at runtime with paths resolved on THIS machine (no hardcoded absolute paths)
+            var configPath = WriteRuntimeServerConfig(voiceTutRoot, modelPath);
 
             // Check if server is already running
             bool alreadyUp = false;
@@ -98,7 +324,7 @@ public class TextToSpeechService : IDisposable
 
             if (!alreadyUp)
             {
-                Console.WriteLine($"[VoiceTut-TTS] جاري تشغيل موديل اللهجة المصرية (صوت {VoiceTutSpeakerName}) على كرت NVIDIA GTX 1650 Ti...");
+                Console.WriteLine($"[VoiceTut-TTS] جاري تشغيل موديل اللهجة المصرية (صوت {_voiceName}) على كرت NVIDIA GTX 1650 Ti...");
                 var psi = new ProcessStartInfo
                 {
                     FileName = serverExe,
@@ -118,11 +344,15 @@ public class TextToSpeechService : IDisposable
                 psi.ArgumentList.Add("--backend");
                 psi.ArgumentList.Add("vulkan");
                 psi.ArgumentList.Add("--device");
-                psi.ArgumentList.Add("1");
+                psi.ArgumentList.Add(_gpuDevice.ToString(CultureInfo.InvariantCulture));
                 psi.ArgumentList.Add("--threads");
                 psi.ArgumentList.Add("4");
+                psi.ArgumentList.Add("--idle-unload-ms");
+                psi.ArgumentList.Add("90000");
 
                 _voiceTutServerProcess = Process.Start(psi);
+                if (_voiceTutServerProcess != null)
+                    ChildProcessJob.Attach(_voiceTutServerProcess); // dies with the app, even on a crash
 
                 // Wait for /health endpoint
                 for (int i = 0; i < 30; i++)
@@ -143,14 +373,14 @@ public class TextToSpeechService : IDisposable
             {
                 Model = "voicetut",
                 Input = "أهلا",
-                Voice = VoiceTutSpeakerName,
+                Voice = _voiceName,
                 Language = "arz",
                 NumInferenceSteps = 2
             };
             using var warmupResp = await _httpClient.PostAsJsonAsync("/v1/audio/speech", warmupPayload);
             if (warmupResp.IsSuccessStatusCode)
             {
-                Console.WriteLine($"[VoiceTut-TTS] ✅ صوت '{VoiceTutSpeakerName}' المصري جاهز الآن على كرت الشاشة!");
+                Console.WriteLine($"[VoiceTut-TTS] ✅ صوت '{_voiceName}' المصري جاهز الآن على كرت الشاشة!");
                 return true;
             }
         }
@@ -162,16 +392,37 @@ public class TextToSpeechService : IDisposable
         return false;
     }
 
-    private static string? ResolveVoiceTutDirectory()
+    private string? ResolveVoiceTutDirectory()
     {
-        var candidates = new[]
-        {
-            Path.Combine(AppContext.BaseDirectory, "VoiceTut"),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "VoiceTut")),
-            @"d:\dot net-projects\Ai Voice Agent Floating\Ai Voice Agent Floating\VoiceTut"
-        };
+        var candidates = new List<string>();
+        if (_configuredVoiceTutDirectory != null)
+            candidates.Add(Path.GetFullPath(_configuredVoiceTutDirectory));
+
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, "VoiceTut"));
+        candidates.Add(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "VoiceTut")));
 
         return candidates.FirstOrDefault(Directory.Exists);
+    }
+
+    private static string WriteRuntimeServerConfig(string voiceTutRoot, string modelPath)
+    {
+        var config = new
+        {
+            voice_dir = Path.Combine(voiceTutRoot, "voices").Replace('\\', '/'),
+            models = new[]
+            {
+                new { id = "voicetut", family = "omnivoice", path = modelPath.Replace('\\', '/'), task = "tts" }
+            }
+        };
+
+        var configDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "AiVoiceAgent");
+        Directory.CreateDirectory(configDir);
+
+        var configPath = Path.Combine(configDir, "voicetut_server_config.json");
+        File.WriteAllText(configPath, System.Text.Json.JsonSerializer.Serialize(config, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        return configPath;
     }
 
     public async Task SpeakAsync(string text, CancellationToken cancellationToken = default)
@@ -191,19 +442,35 @@ public class TextToSpeechService : IDisposable
 
         try
         {
-            // 1. Try VoiceTut-TTS-GGUF with "Rana" Egyptian Studio Voice first
             var plainEgyptianText = ConvertNumbersToPlainEgyptianWords(text);
-            bool spokenViaVoiceTut = await TrySpeakWithVoiceTutRanaAsync(plainEgyptianText, linkedCts.Token);
-            if (spokenViaVoiceTut)
-                return;
-
-            // 2. Fallback: Microsoft Edge Neural Egyptian Voice (ar-EG-SalmaNeural)
             var spokenEgyptianText = ConvertToEgyptianSpokenDialect(text);
-            bool spokenViaNeural = await TrySpeakWithEgyptianNeuralVoiceAsync(spokenEgyptianText, linkedCts.Token);
-            if (spokenViaNeural)
-                return;
+            LastSpokenText = $"{text} {plainEgyptianText} {spokenEgyptianText}";
+            LastSpokenAtUtc = DateTime.UtcNow;
 
-            // 3. Offline Fallback: Windows SAPI (Microsoft Hoda)
+            // Optional online mode only when explicitly chosen
+            if (string.Equals(_ttsEngine, "EdgeNeural", StringComparison.OrdinalIgnoreCase))
+            {
+                if (await TrySpeakWithEgyptianNeuralVoiceAsync(spokenEgyptianText, linkedCts.Token))
+                    return;
+            }
+
+            // 100% Local Offline Cascade:
+            // 1. Studio Egyptian Piper ONNX on CPU (0% GPU, ~80 ms, works on any PC without internet)
+            if (!string.Equals(_ttsEngine, "VoiceTut", StringComparison.OrdinalIgnoreCase) &&
+                _piperVoicePath != null &&
+                await TrySpeakWithPiperAsync(plainEgyptianText, linkedCts.Token))
+            {
+                return;
+            }
+
+            // 2. Local VoiceTut GGUF (Rana / Mariam / Yasmin — 100% offline Egyptian colloquial)
+            if (!string.Equals(_ttsEngine, "Piper", StringComparison.OrdinalIgnoreCase) &&
+                await TrySpeakWithVoiceTutRanaAsync(plainEgyptianText, linkedCts.Token))
+            {
+                return;
+            }
+
+            // 3. Pure Offline Windows SAPI Fallback (Microsoft Hoda)
             linkedCts.Token.ThrowIfCancellationRequested();
             await SpeakWithOfflineSapiAsync(spokenEgyptianText, linkedCts.Token);
         }
@@ -223,31 +490,40 @@ public class TextToSpeechService : IDisposable
         {
             bool serverReady = await WarmUpAsync();
             if (!serverReady)
+            {
+                Console.WriteLine($"[VoiceTut Fallback] صوت {_voiceName} المصري مش جاهز (محتاج كارت NVIDIA فيه مساحة فاضية) — جاري استخدام الصوت البديل.");
                 return false;
+            }
 
             var sw = Stopwatch.StartNew();
             var request = new VoiceTutSpeechRequest
             {
                 Model = "voicetut",
                 Input = plainEgyptianText,
-                Voice = VoiceTutSpeakerName,
+                Voice = _voiceName,
                 Language = "arz",
-                NumInferenceSteps = 12
+                NumInferenceSteps = 8
             };
 
             using var response = await _httpClient.PostAsJsonAsync("/v1/audio/speech", request, cancellationToken);
             if (!response.IsSuccessStatusCode)
+            {
+                Console.WriteLine($"[VoiceTut Fallback] سيرفر صوت {_voiceName} رجّع خطأ {(int)response.StatusCode} — جاري استخدام الصوت البديل (مش باللهجة المصرية).");
                 return false;
+            }
 
             byte[] wavBytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
             sw.Stop();
 
             if (wavBytes.Length < 1024)
+            {
+                Console.WriteLine($"[VoiceTut Fallback] صوت {_voiceName} طلع فاضي — جاري استخدام الصوت البديل.");
                 return false;
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            Console.WriteLine($"[5. VoiceTut-TTS] 🔊 تتحدث الآن: {VoiceTutSpeakerName} المصرية (VoiceTut GGUF - {sw.ElapsedMilliseconds} ms)");
+            Console.WriteLine($"[5. VoiceTut-TTS] 🔊 تتحدث الآن: {_voiceName} المصرية (VoiceTut GGUF - {sw.ElapsedMilliseconds} ms)");
 
             await using var wavStream = new MemoryStream(wavBytes);
             await using var wavReader = new WaveFileReader(wavStream);
@@ -282,7 +558,7 @@ public class TextToSpeechService : IDisposable
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[VoiceTut Fallback] تعذر التوليد بصوت {VoiceTutSpeakerName} ({ex.Message}) — جاري استخدام الصوت البديل.");
+            Console.WriteLine($"[VoiceTut Fallback] تعذر التوليد بصوت {_voiceName} ({ex.Message}) — جاري استخدام الصوت البديل.");
             return false;
         }
         finally
@@ -302,14 +578,7 @@ public class TextToSpeechService : IDisposable
         if (string.IsNullOrWhiteSpace(text))
             return text;
 
-        var withWords = System.Text.RegularExpressions.Regex.Replace(text, @"\b\d+\b", match =>
-        {
-            if (long.TryParse(match.Value, out long num))
-            {
-                return StripArabicDiacritics(NumberToEgyptianWords(num));
-            }
-            return match.Value;
-        });
+        var withWords = ReplaceNumbersWithEgyptianWords(text, stripDiacritics: true);
 
         return withWords.Replace("ماكينة", "مكنة").Replace("مكينة", "مكنة");
     }
@@ -327,33 +596,28 @@ public class TextToSpeechService : IDisposable
             return text;
 
         // 1. Convert digits to Egyptian spoken words so TTS never reads "20" as Fusha "عشرون"
-        var result = System.Text.RegularExpressions.Regex.Replace(text, @"\b\d+\b", match =>
-        {
-            if (long.TryParse(match.Value, out long num))
-            {
-                return NumberToEgyptianWords(num);
-            }
-            return match.Value;
-        });
+        var result = ReplaceNumbersWithEgyptianWords(text, stripDiacritics: false);
 
-        // 2. Apply Egyptian phonetic vowel/sukoon hints to prevent Fusha case endings (tanween/fatha)
-        result = result
-            .Replace("عندك", "عَنْدَكْ")
-            .Replace("عندنا", "عَنْدِنَا")
-            .Replace("موجود", "مَوْجُودْ")
-            .Replace("ماكينة", "مَكَنَة")
-            .Replace("مكينة", "مَكَنَة")
-            .Replace("ماكينات", "مَكَنَاتْ")
-            .Replace("المشروع", "المَشْرُوعْ")
-            .Replace("السيستم", "السِّيسْتِمْ")
-            .Replace("منتج", "مُنْتَجْ")
-            .Replace("منتجات", "مُنْتَجَاتْ")
-            .Replace("إجمالي", "إِجْمَالِي")
-            .Replace("المبيعات", "المَبِيعَاتْ")
-            .Replace("جنيه", "جِنِيهْ")
-            .Replace("مفيش", "مَفِيشْ")
-            .Replace("حالياً", "حَالِيَّا")
-            .Replace("واحد", "وَاحِدْ");
+        // 2. Apply whole-word Egyptian phonetic hints so substrings inside longer words (e.g. "واحدة", "عشرين") are never corrupted
+        (string Word, string Vocalized)[] wordMap =
+        [
+            ("عندك", "عَنْدَكْ"), ("عندنا", "عَنْدِنَا"), ("موجود", "مَوْجُودْ"),
+            ("ماكينات", "مَكَنَاتْ"), ("مكنات", "مَكَنَاتْ"), ("ماكينة", "مَكَنَة"), ("مكينة", "مَكَنَة"), ("مكنة", "مَكَنَة"),
+            ("مستودعات", "مُسْتَوْدَعَاتْ"), ("مستودع", "مُسْتَوْدَعْ"), ("المشروع", "المَشْرُوعْ"), ("السيستم", "السِّيسْتِمْ"),
+            ("منتجات", "مُنْتَجَاتْ"), ("منتج", "مُنْتَجْ"), ("عملاء", "عُمَلَا"), ("عميل", "عَمِيلْ"),
+            ("إجمالي", "إِجْمَالِي"), ("المبيعات", "المَبِيعَاتْ"), ("جنيه", "جِنِيهْ"),
+            ("مفيش", "مَفِيشْ"), ("ولا", "وَلَا"), ("دلوقتي", "دِلْوَقْتِي"), ("حالياً", "دِلْوَقْتِي"),
+            ("واحدة", "وَاحْدَة"), ("واحد", "وَاحِدْ"), ("اتنين", "اِتْنِينْ"),
+            ("تلات", "تَلَاتْ"), ("أربع", "أَرْبَعْ"), ("خمس", "خَمَسْ"), ("ست", "سِتْ"),
+            ("سبع", "سَبَعْ"), ("تمن", "تَمَنْ"), ("تسع", "تِسَعْ"), ("عشر", "عَشَرْ")
+        ];
+        foreach (var (w, voc) in wordMap)
+        {
+            result = System.Text.RegularExpressions.Regex.Replace(
+                result,
+                $@"(?<![\p{{L}}\p{{Mn}}]){System.Text.RegularExpressions.Regex.Escape(w)}(?![\p{{L}}\p{{Mn}}])",
+                voc);
+        }
 
         return result;
     }
@@ -400,21 +664,113 @@ public class TextToSpeechService : IDisposable
             return rem == 0 ? hundreds[h] : $"{hundreds[h]} و{NumberToEgyptianWords(rem)}";
         }
 
-        if (n < 1_000_000)
+        // Egyptian scales: ألف / ألفين / تلات تلاف ... عشر تلاف / حداشر ألف — same pattern for مليون & مليار
+        const long thousand = 1_000;
+        const long million = 1_000_000;
+        const long billion = 1_000_000_000;
+
+        long scale = n >= billion ? billion : n >= million ? million : thousand;
+        long count = n / scale;
+        long remainder = n % scale;
+
+        string scalePart = scale switch
         {
-            long th = n / 1000;
-            long rem = n % 1000;
-            string thPart = th switch
+            billion => ScaleToEgyptianWords(count, "مِلْيَارْ", "مِلْيَارِينْ", "مِلْيَارَاتْ"),
+            million => ScaleToEgyptianWords(count, "مِلْيُونْ", "مِلْيُونِينْ", "مَلَايِينْ"),
+            _ => ScaleToEgyptianWords(count, "أَلْفْ", "أَلْفِينْ", "تِلَافْ")
+        };
+
+        return remainder == 0 ? scalePart : $"{scalePart} و{NumberToEgyptianWords(remainder)}";
+    }
+
+    // Construct-state numbers used before a plural: "تلات تلاف", "خمس ملايين"
+    private static readonly string[] EgyptianConstructUnits =
+    [
+        "", "", "", "تَلَاتْ", "أَرْبَعْ", "خَمَسْ", "سِتْ", "سَبَعْ", "تَمَنْ", "تِسَعْ", "عَشَرْ"
+    ];
+
+    private static string ScaleToEgyptianWords(long count, string single, string dual, string plural) => count switch
+    {
+        1 => single,
+        2 => dual,
+        >= 3 and <= 10 => $"{EgyptianConstructUnits[count]} {plural}",
+        _ => $"{NumberToEgyptianWords(count)} {single}"
+    };
+
+    /// <summary>
+    /// Replaces every number in the text (Western or Arabic-Indic digits, with thousands separators
+    /// or decimals) with Egyptian colloquial words: 1,500 -> "ألف وخمسمية", 2.5 -> "اتنين ونص", 3000000 -> "تلات ملايين".
+    /// </summary>
+    private static string ReplaceNumbersWithEgyptianWords(string text, bool stripDiacritics)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return text;
+
+        // Arabic-Indic / Persian digits -> Western digits, Arabic decimal/thousands separators -> '.' / ''
+        var sb = new StringBuilder(text.Length);
+        foreach (var c in text)
+        {
+            sb.Append(c switch
             {
-                1 => "أَلْفْ",
-                2 => "أَلْفِينْ",
-                >= 3 and <= 10 => $"{ones[th]} آلَافْ",
-                _ => $"{NumberToEgyptianWords(th)} أَلْفْ"
-            };
-            return rem == 0 ? thPart : $"{thPart} و{NumberToEgyptianWords(rem)}";
+                >= '٠' and <= '٩' => (char)('0' + (c - '٠')),
+                >= '۰' and <= '۹' => (char)('0' + (c - '۰')),
+                '٫' => '.',
+                _ => c
+            });
         }
 
-        return n.ToString();
+        var normalized = sb.ToString().Replace("٬", "");
+        normalized = System.Text.RegularExpressions.Regex.Replace(normalized, @"(?<=\d)[,،](?=\d{3}(?!\d))", "");
+
+        // Lookarounds instead of \b so "20ماكينة" (digits glued to Arabic letters) is also converted
+        return System.Text.RegularExpressions.Regex.Replace(normalized, @"(?<![\d.])\d+(?:\.\d+)?(?!\d)", match =>
+        {
+            var value = match.Value;
+
+            // Leading-zero values (phone numbers, codes) are read digit by digit: "0102" -> "صفر واحد صفر اتنين"
+            var words = value.Length > 1 && value[0] == '0' && value[1] != '.'
+                ? string.Join(" ", value.Where(char.IsDigit).Select(d => NumberToEgyptianWords(d - '0')))
+                : DecimalTextToEgyptianWords(value) ?? value;
+
+            if (stripDiacritics)
+                words = StripArabicDiacritics(words);
+
+            // Keep words separated when digits were glued to letters ("20ماكينة" -> "عشرين ماكينة")
+            int end = match.Index + match.Length;
+            if (match.Index > 0 && char.IsLetter(normalized[match.Index - 1]))
+                words = " " + words;
+            if (end < normalized.Length && char.IsLetter(normalized[end]))
+                words += " ";
+
+            return words;
+        });
+    }
+
+    private static string? DecimalTextToEgyptianWords(string numberText)
+    {
+        var parts = numberText.Split('.');
+        if (!long.TryParse(parts[0], out var whole))
+            return null;
+
+        var wholeWords = NumberToEgyptianWords(whole);
+        if (parts.Length < 2)
+            return wholeWords;
+
+        var fraction = parts[1].TrimEnd('0');
+        if (fraction.Length == 0)
+            return wholeWords;
+
+        if (fraction.Length > 2)
+            fraction = fraction[..2].TrimEnd('0');
+
+        return fraction switch
+        {
+            "" => wholeWords,
+            "5" => whole == 0 ? "نُصّ" : $"{wholeWords} وِنُصّ",
+            "25" => whole == 0 ? "رُبْع" : $"{wholeWords} وِرُبْع",
+            _ when fraction.StartsWith('0') => $"{wholeWords} فَاصْلَة صِفْر {NumberToEgyptianWords(long.Parse(fraction))}",
+            _ => $"{wholeWords} فَاصْلَة {NumberToEgyptianWords(long.Parse(fraction))}"
+        };
     }
 
     /// <summary>
@@ -425,16 +781,18 @@ public class TextToSpeechService : IDisposable
     {
         try
         {
-            byte[] mp3Bytes = await FetchEdgeNeuralMp3Async(text, EgyptianNeuralVoiceName, cancellationToken);
+            var targetVoice = !string.IsNullOrWhiteSpace(_neuralVoiceName) ? _neuralVoiceName : EgyptianNeuralVoiceName;
+            byte[] mp3Bytes = await FetchEdgeNeuralMp3Async(text, targetVoice, cancellationToken);
             if (mp3Bytes.Length < 256)
             {
-                Console.WriteLine("[TTS Warning] لم يتم استلام بيانات صوتية كافية من صوت سلمى — جاري استخدام الصوت البديل.");
+                Console.WriteLine($"[TTS Warning] لم يتم استلام بيانات صوتية كافية من صوت {targetVoice} — جاري استخدام الصوت البديل.");
                 return false;
             }
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            Console.WriteLine($"[5. Voice Output] 🔊 تتحدث الآن: سلمى المصرية (ar-EG-SalmaNeural - {mp3Bytes.Length / 1024.0:F1} KB)");
+            var voiceDisplayName = targetVoice.Contains("Shakir", StringComparison.OrdinalIgnoreCase) ? "شاكر المصري" : "سلمى المصرية";
+            Console.WriteLine($"[5. Voice Output] 🔊 تتحدث الآن: {voiceDisplayName} ({targetVoice} - {mp3Bytes.Length / 1024.0:F1} KB)");
 
             await using var mp3Stream = new MemoryStream(mp3Bytes);
             await using var mp3Reader = new Mp3FileReader(mp3Stream);
@@ -1094,6 +1452,7 @@ public class TextToSpeechService : IDisposable
         StopSpeaking();
         try
         {
+            _piperVoice?.Dispose();
             if (_voiceTutServerProcess is { HasExited: false })
             {
                 _voiceTutServerProcess.Kill(entireProcessTree: true);

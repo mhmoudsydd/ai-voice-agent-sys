@@ -1,0 +1,10 @@
+# ملاحظات عن قاعدة البيانات دي — بتتكتب مرة واحدة وقت تركيب المساعد عند العميل.
+# كل سطر = ملاحظة واحدة. السطور اللي بتبدأ بـ # مش بتتقري.
+# المساعد بيبعت للموديل بس الملاحظات اللي ليها علاقة بالسؤال (بيقارن الكلمات)،
+# فاكتب في كل ملاحظة الكلمة اللي الناس بتقولها + الجدول/العمود الصح.
+
+مكان الماكينة الحالي أو أماكن الماكينات = [Machines].[Machines].[CurrentLocationId] مربوط بـ [MasterData].[Locations].[Id] (اسم الماكينة m.[Name] ومكانها l.[Name]). لا تستخدم MachineLocationHistory.
+مستودع الماكينة = جدول [Machines].[MachineWarehouseAssignments] مربوط بـ [MasterData].[Warehouses].
+منتجات الماكينة = المنتجات اللي في أدراجها: [Machines].[TrayProductAssignments] مربوط بـ [Machines].[MachineTrays] و [MasterData].[Products]
+المبيعات = جدول [Sales].[Sales] والمبلغ في عمود [TotalAmount]
+الماكينة الشغالة = [Machines].[Machines] اللي [IsActive] = 1

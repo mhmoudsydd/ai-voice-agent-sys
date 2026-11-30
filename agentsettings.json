@@ -1,0 +1,45 @@
+{
+  // Connection string of the database the agent should answer questions about.
+  // Leave it empty to be asked on first run, or pass it from the host app:
+  //   "Ai Voice Agent Floating.exe" --connection "Server=...;Database=...;Trusted_Connection=True;TrustServerCertificate=True;"
+  "ConnectionString": "Server=(localdb)\\MSSQLLocalDB;Database=VendingMachineDB;Trusted_Connection=True;TrustServerCertificate=True;",
+
+  "OllamaUrl": "http://localhost:11434",
+  // Universal multi-database text-to-SQL model. Works on any database (Retail, ERP, Clinic, School, Vending, etc.)
+  "OllamaModel": "qwen2.5:3b",
+  // Optional dedicated SQL model. Empty "SqlOllamaModel" falls back to "OllamaModel".
+  // Example: "egysql-1.5b" or "egysql-3b".
+  "SqlOllamaUrl": "http://localhost:11434",
+  "SqlOllamaModel": "",
+  "WhisperModelPath": "ggml-large-v3-turbo-q5_0.bin",
+  "GpuDevice": 1,
+
+  // === نظام الصوت المصري المحلي 100% بدون إنترنت (Local Offline TTS) ===
+  // الاختيارات:
+  //   "Local"    (الافتراضي: يشتغل بالموديل المصري الخفيف Piper tashkeel-v2 على أي جهاز بـ 0% GPU، أو VoiceTut المحلي مؤقتاً لو لسه مدربتش النسخة الجديدة)
+  //   "Piper"    (إجبار تشغيل موديل Piper ONNX المحلي على المعالج — بدون GPU وبدون إنترنت)
+  //   "VoiceTut" (تشغيل موديل VoiceTut المحلي بصوت رنا المصرية — بدون إنترنت)
+  "TtsEngine": "Local",
+
+  // موديل الصوت المصري الخفيف الناتج من نوتبوك التدريب VoiceTraining/train_piper_egyptian.ipynb
+  // أول ما تفك ضغط egyptian_voice_output.zip جوة فولدر voices/ هيشتغل تلقائياً في 0.08 ثانية بدون نت وبدون GPU!
+  "VoiceModel": "voices/ar_EG-masri-medium.onnx",
+
+  // إعدادات VoiceTut المحلي الاحتياطي (أصوات: Rana, Mariam, Yasmin, Sarah, Hanan, Hadeer, Yara)
+  "VoiceTutDirectory": "",
+  "VoiceName": "Rana",
+  "NeuralVoice": "ar-EG-SalmaNeural",
+
+  // Follow-up questions remember the last N turns; memory resets after this many idle minutes.
+  "MaxConversationTurns": 4,
+  "ConversationTimeoutMinutes": 5,
+
+  // Notes about THIS database (one per line), written once at install time. Relative = next to the exe.
+  "DatabaseNotesPath": "database-notes.txt",
+  // Keep false so the agent doesn't auto-save unverified hallucinated queries into memory.
+  "LearnFromAnswers": false,
+
+  // Ask the next question while the agent is still talking: it is queued and answered right after
+  // ("تمام، ونيجي بقى لسؤالك التاني..."). Set false if the agent keeps hearing its own voice from loud speakers.
+  "ListenWhileSpeaking": true
+}
